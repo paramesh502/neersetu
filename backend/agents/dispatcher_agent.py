@@ -5,13 +5,21 @@ Dispatcher Agent — generates multi-channel notifications:
   • IVR script (spoken, structured pauses)
   • Printable schedule (plain text table)
 """
-import os
 from datetime import datetime, timedelta
+
+from sqlmodel import Session, select
+
 from agents.state import NeerSetuState, AgentStep
+from db.database import engine
+from models.models import Farmer, IrrigationSchedule
+
+
+def _swap_done(state: NeerSetuState) -> bool:
+    """True only if consent was given and the ledger recorded the swap."""
+    return state.get("consent_decision") == "accepted" and bool(state.get("ledger_updated"))
 
 
 def _chat_message(state: NeerSetuState) -> str:
-    consent = state.get("consent_decision", "accepted")
     requesting = state.get("farmer_name", "Farmer")
     plot = state.get("extracted_plot", "Unknown Plot")
     crop = state.get("extracted_crop", "crop")
@@ -21,7 +29,7 @@ def _chat_message(state: NeerSetuState) -> str:
     credit = state.get("credit_id", "N/A")
     fwos = state.get("fwos_score", 0)
 
-    if consent == "accepted":
+    if _swap_done(state):
         return (
             f"✅ *NeerSetu Swap Confirmed*\n\n"
             f"🌾 *Emergency Request Resolved*\n"
@@ -39,7 +47,7 @@ def _chat_message(state: NeerSetuState) -> str:
         return (
             f"⚠️ *NeerSetu — Swap Proposal Rejected*\n\n"
             f"Request from {requesting} ({plot}) could not be resolved via swap.\n"
-            f"Reason: {state.get('consent_reason', 'Not available')}\n\n"
+            f"Reason: {state.get('error') or state.get('consent_reason') or 'Not available'}\n\n"
             f"Alternative options are being evaluated."
         )
 
@@ -51,6 +59,8 @@ def _sms_message(state: NeerSetuState) -> str:
     comp = state.get("compensation_hours", 0)
     credit = state.get("credit_id", "N/A")
 
+    if not _swap_done(state):
+        return f"NEERSETU: No swap arranged for {requesting} yet. We will notify you of alternatives."[:160]
     msg = (
         f"NEERSETU: Swap APPROVED. "
         f"{yielding} yields {hours:.1f}h to {requesting}. "
@@ -66,9 +76,8 @@ def _ivr_script(state: NeerSetuState) -> str:
     hours = state.get("hours_yielded", 0)
     comp = state.get("compensation_hours", 0)
     credit = state.get("credit_id", "N/A")
-    consent = state.get("consent_decision", "accepted")
 
-    if consent == "accepted":
+    if _swap_done(state):
         script = f"""[NeerSetu IVR Script]
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 GREETING:
@@ -126,20 +135,32 @@ CLOSING:
 
 
 def _print_schedule(state: NeerSetuState) -> str:
+    """Tomorrow's canal roster from the database, marking this request's swap."""
     now = datetime.utcnow()
-    base = now.replace(hour=6, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    done = _swap_done(state)
+    yielding_id = state.get("yielding_farmer_id") if done else None
+    requesting_id = state.get("farmer_id")
 
-    farmers_data = [
-        ("F001", "Arjun Patil",       "Plot-1", 1, "Wheat",      "06:00–09:00", "✓ Scheduled"),
-        ("F002", "Bharat Sharma",     "Plot-2", 2, "Rice",       "09:00–12:00", "✓ Scheduled"),
-        ("F003", "Chandrakant Desai", "Plot-3", 3, "Cotton",     "12:00–15:00", "✓ Scheduled"),
-        ("F004", "Dinesh Kumar",      "Plot-4", 4, "Maize",      "15:00–18:00", "✓ Scheduled"),
-        ("F005", "Eknath Jadhav",     "Plot-5", 5, "Vegetables", "18:00–21:00", "✓ Scheduled"),
-    ]
-
-    yielding = state.get("yielding_farmer_name", "")
-    requesting = state.get("farmer_name", "")
-    plot = state.get("extracted_plot", "")
+    with Session(engine) as session:
+        farmers = session.exec(select(Farmer).order_by(Farmer.canal_position)).all()
+        rows = []
+        for f in farmers:
+            slot = session.exec(
+                select(IrrigationSchedule)
+                .where(IrrigationSchedule.farmer_id == f.id)
+                .order_by(IrrigationSchedule.slot_start)
+            ).first()
+            slot_txt = (f"{slot.slot_start:%H:%M}–{slot.slot_end:%H:%M}" if slot else "—")
+            if f.farmer_id == yielding_id:
+                status = "⚡ SWAPPED"
+            elif f.farmer_id == requesting_id and done:
+                status = "⚡ EMERGENCY"
+            elif f.farmer_id == requesting_id:
+                status = "⏳ REQUESTED"
+            else:
+                status = "✓ Scheduled" if slot else "—"
+            crop = getattr(f.crop_type, "value", f.crop_type)
+            rows.append((f.farmer_id, f.name, f.plot_number, crop, slot_txt, status))
 
     lines = [
         "═══════════════════════════════════════════════════════",
@@ -149,17 +170,15 @@ def _print_schedule(state: NeerSetuState) -> str:
         f"{'ID':<6} {'Farmer':<20} {'Plot':<8} {'Crop':<12} {'Slot':<14} {'Status'}",
         "───────────────────────────────────────────────────────",
     ]
-    for fid, name, plt, pos, crop, slot, status in farmers_data:
-        s = "⚡ SWAPPED" if name == yielding else status
-        lines.append(f"{fid:<6} {name:<20} {plt:<8} {crop:<12} {slot:<14} {s}")
-
-    # Add requesting farmer's emergency slot
-    lines.append(
-        f"{'F006':<6} {requesting:<20} {plot:<8} {'Sugarcane':<12} {'EMERGENCY':<14} ⚡ ACTIVE"
+    for fid, name, plt, crop, slot_txt, status in rows:
+        lines.append(f"{fid:<6} {name:<20} {plt:<8} {crop:<12} {slot_txt:<14} {status}")
+    footer = (
+        f"Emergency swap approved. Credit #{state.get('credit_id')} issued."
+        if done else "No swap arranged for this request."
     )
     lines += [
         "───────────────────────────────────────────────────────",
-        f"Emergency swap approved. Credit #{state.get('credit_id', 'N/A')} issued.",
+        footer,
         "═══════════════════════════════════════════════════════",
     ]
     return "\n".join(lines)
