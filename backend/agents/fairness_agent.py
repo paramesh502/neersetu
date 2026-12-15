@@ -30,7 +30,11 @@ def compute_fwos(
     urgency: str,
     max_position: int = MAX_CANAL_POSITION,
 ) -> tuple[float, dict]:
-    """Return (score, breakdown_dict)."""
+    """Return (score, breakdown_dict). Inputs are clamped so the total stays in 0-100."""
+    canal_position = min(max(canal_position, 1), max_position)
+    eta = min(max(eta, 0.0), 1.0)
+    historical_deficit = max(historical_deficit, 0.0)
+    missed_turns = max(missed_turns, 0)
 
     # Component 1: downstream penalty (higher position = more disadvantaged)
     if max_position > 1:
@@ -89,7 +93,7 @@ def build_explanation(state: NeerSetuState, breakdown: dict) -> str:
         f"• Flow Efficiency Index (η) = {eta:.2f}",
         f"• Historical water deficit = {deficit:.1f} hours",
         f"• Crop urgency: {crop} rated {urgency}",
-        f"• Missed turns factor included",
+        f"• Missed turns: {breakdown['inputs']['missed_turns']}",
         f"",
         f'FWOS = {fwos}"',
     ]
@@ -104,10 +108,14 @@ def run_fairness_agent(state: NeerSetuState) -> NeerSetuState:
         "details": {},
     }
 
-    canal_position = state.get("canal_position") or 1
-    eta = state.get("flow_efficiency_index") or 1.0
-    historical_deficit = state.get("historical_deficit") or 0.0
-    missed_turns = state.get("missed_turns") or 0
+    def _get(key, default):
+        value = state.get(key)
+        return default if value is None else value   # `or` turned a real 0.0 into the default
+
+    canal_position = _get("canal_position", 1)
+    eta = _get("flow_efficiency_index", 1.0)
+    historical_deficit = _get("historical_deficit", 0.0)
+    missed_turns = _get("missed_turns", 0)
     urgency = state.get("extracted_urgency") or "medium"
 
     fwos, breakdown = compute_fwos(
