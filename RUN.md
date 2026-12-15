@@ -30,9 +30,7 @@ source venv/bin/activate        # Mac / Linux
 # venv\Scripts\activate         # Windows
 
 # Install dependencies
-pip install fastapi==0.115.0 "uvicorn[standard]==0.30.6" sqlmodel==0.0.21 \
-  langgraph==0.2.28 langchain==0.3.1 langchain-groq==0.2.1 \
-  python-dotenv==1.0.1 httpx==0.27.2 aiofiles==24.1.0 python-multipart==0.0.12
+pip install -r requirements.txt
 
 # Add Groq API key (free at https://console.groq.com)
 echo "GROQ_API_KEY=gsk_your-key-here" > .env

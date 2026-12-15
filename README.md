@@ -2,11 +2,15 @@
 
 **Autonomous Multi-Agent Canal Dispatcher and Conflict Resolver**
 
+[![CI](https://github.com/paramesh502/neersetu/actions/workflows/ci.yml/badge.svg)](https://github.com/paramesh502/neersetu/actions/workflows/ci.yml)
+
 ---
 
 ## What Is NeerSetu?
 
-NeerSetu (Hindi: *Neer* = Water, *Setu* = Bridge) is an AI-powered irrigation coordination system for shared canal networks. Unlike traditional time-based schedulers, NeerSetu resolves irrigation disputes through **voluntary compensated exchanges** negotiated by a chain of AI agents.
+NeerSetu (Hindi: *Neer* = Water, *Setu* = Bridge) is a prototype irrigation coordinator for a shared canal. When a farmer sends an emergency request, a chain of agents scores how disadvantaged they are, picks an upstream farmer to swap slots with, works out how many hours that farmer is owed in return, and records the swap as a water credit.
+
+It is a **demo on seeded data** (6 farmers on one canal). Consent is simulated, notifications are generated but not sent, and there is no authentication. See [Status and limitations](#status-and-limitations).
 
 ### Core Innovations
 
@@ -14,10 +18,10 @@ NeerSetu (Hindi: *Neer* = Water, *Setu* = Bridge) is an AI-powered irrigation co
 |---|---|
 | **Flow-aware fairness** | Hours ≠ usable water. Downstream farmers receive η-adjusted compensation |
 | **Agentic negotiation** | 6-agent LangGraph pipeline: Intake → Fairness → Negotiation → Consent → Ledger → Dispatcher |
-| **Water credit market** | Every swap issues a tamper-proof credit redeemable for future irrigation hours |
-| **Omnichannel dispatch** | Chat, SMS (160-char), IVR script, and printable schedule |
-| **Explainable AI** | Every decision includes a human-readable FWOS breakdown |
-| **Immutable audit log** | Append-only ledger records every action for accountability |
+| **Water credits** | Every accepted swap issues a credit the yielding farmer can redeem for future hours |
+| **Multi-channel messages** | Generates chat, SMS (≤160 chars), IVR script and printable-schedule text (not sent anywhere) |
+| **Explainable scoring** | Every decision includes the per-component FWOS breakdown |
+| **Audit log** | Every ledger action is logged; the API has no routes to edit or delete entries |
 
 ---
 
@@ -76,7 +80,7 @@ Example:
 
 ## Demo Scenario
 
-Preloaded farmers (6 plots, upstream → downstream):
+Seeded farmers (6 plots, upstream → downstream):
 
 | Plot | Farmer | Crop | η |
 |------|--------|------|---|
@@ -87,21 +91,19 @@ Preloaded farmers (6 plots, upstream → downstream):
 | Plot-5 | Eknath Jadhav | Vegetables | 0.72 |
 | Plot-6 | Farukh Mirza | Sugarcane | 0.65 |
 
-**Trigger the demo:**
+**Run it:** on the **Emergency Request** page pick **F006 (Farukh Mirza)**, paste
+`My sugarcane is drying. I need 3 hours of water today urgently.` and click **Run Pipeline**.
 
-1. Go to **Emergency Request** page
-2. Select Farmer **F006 — Farukh Mirza**
-3. Paste: `"My sugarcane is drying. I need 3 hours of water today urgently."`
-4. Click **Run Pipeline**
+Without an LLM key the pipeline is deterministic and produces (this exact run is a test in `backend/tests/test_pipeline_api.py`):
 
-The system will:
-1. Parse the request with the Intake Agent
-2. Compute FWOS = ~84 (high downstream disadvantage)
-3. Find Arjun Patil (Plot-1) as the yielding farmer
-4. Propose: Arjun yields 2 hrs → receives 3.08 hrs compensation
-5. Consent Agent auto-approves (FWOS > 70)
-6. Ledger issues Credit `CR-XXXXXXXX`
-7. Dispatch Chat + SMS + IVR + Print notifications
+1. **Intake:** crop Sugarcane, urgency *critical* ("drying"), 3 hours.
+2. **Fairness:** FWOS **68.5** = downstream 30 + efficiency 7 + history 12.5 + missed turns 9 + urgency 10.
+3. **Negotiation:** the nearest upstream farmer with a scheduled slot, **Eknath Jadhav (Plot-5)**, yields 3 hrs (swaps are capped at 3) and is owed 3 × (0.72 / 0.65) = **3.32 hrs**.
+4. **Consent (simulated):** accepted, because urgency is critical.
+5. **Ledger:** writes credit `CR-XXXXXXXX`, a negotiation record, the swapped slot and two audit entries.
+6. **Dispatcher:** generates chat, SMS, IVR and printable-schedule text.
+
+A request from **F001** (head of the canal) finds nobody upstream: it is recorded as *rejected*, no credit is issued, and the messages say no swap was arranged.
 
 ---
 
@@ -119,7 +121,7 @@ source venv/bin/activate   # Windows: venv\Scripts\activate
 # Install dependencies
 pip install -r requirements.txt
 
-# Copy env file and add your OpenAI key (optional — works without it)
+# Optional: add a Groq API key (free at console.groq.com). Works without one.
 cp .env.example .env
 
 # Start server (auto-seeds DB on first run)
@@ -150,8 +152,8 @@ App: http://localhost:3000
 ```bash
 cd docker
 
-# Set your OpenAI API key (optional)
-export OPENAI_API_KEY=sk-...
+# Optional Groq API key
+export GROQ_API_KEY=gsk_...
 
 # Build and start
 docker-compose up --build
@@ -172,7 +174,7 @@ docker-compose up --build
 | Emergency Request | `/emergency` | Submit natural-language request, run 6-agent pipeline |
 | Agent Negotiation | `/negotiation` | View past negotiations with full agent decision trace |
 | Canal Simulation | `/canal` | Animated canal with flow efficiency visualisation |
-| Water Credits | `/credits` | Credit ledger + immutable audit log |
+| Water Credits | `/credits` | Credit ledger + audit log |
 
 ---
 
@@ -180,26 +182,47 @@ docker-compose up --build
 
 | Layer | Technology |
 |-------|-----------|
-| Frontend | Next.js 15, React 18, TypeScript, Tailwind CSS |
+| Frontend | Next.js 15, React 19, TypeScript, Tailwind CSS |
 | Backend | FastAPI, Python 3.12 |
 | Database | SQLite (via SQLModel) |
 | AI Pipeline | LangGraph + LangChain |
-| LLM | OpenAI GPT-4o (falls back to rule-based without key) |
+| LLM | `openai/gpt-oss-120b` on Groq via `langchain-groq` (rule-based fallback without a key) |
 | Charts | Recharts |
 | Deployment | Docker + Docker Compose |
 
 ---
 
-## Without an OpenAI Key
+## Without an LLM Key
 
 NeerSetu works fully without an API key using deterministic rule-based logic:
 - Intake Agent: keyword extraction
 - Fairness Agent: formula computation (no LLM needed)
 - Negotiation Agent: template-based proposal
-- Consent Agent: rule-based (FWOS ≥ 70 → accept)
+- Consent Agent: rule-based: accept if FWOS ≥ 70 or urgency is critical, or FWOS ≥ 50 with compensation > hours yielded; otherwise reject
 - Dispatcher Agent: template notifications
 
-Add an `OPENAI_API_KEY` in `.env` to enable richer LLM-generated proposals and IVR scripts.
+Add `GROQ_API_KEY` to `backend/.env` to let the LLM extract request details, write the proposal text and role-play the yielding farmer's consent. Unparseable LLM output falls back to the rules.
+
+---
+
+## Tests
+
+```bash
+cd backend && pip install -r requirements-dev.txt && pytest
+```
+
+21 tests, no network or LLM needed: every FWOS component and its 0–100 bounds, the compensation formula, intake keyword extraction, the consent rules, and the full pipeline over HTTP against a temporary SQLite database (the demo run above, the no-swap case, input limits, double redemption). CI runs them plus a frontend type-check and production build.
+
+---
+
+## Status and limitations
+
+- **Prototype on seeded data.** One canal, six farmers, generated schedules. Not tested with real farmers or canal data.
+- **Consent is simulated.** No farmer is contacted. An LLM (or the rule above) decides on the yielding farmer's behalf. A real system would wait for their SMS/IVR reply.
+- **Messages are not sent.** The SMS, IVR and chat texts are returned by the API and shown in the UI only.
+- **No authentication.** Anyone who can reach the API can submit requests or redeem credits. Add auth before exposing it.
+- **Audit log is append-only by convention.** No API route edits or deletes it, but the database does not enforce it.
+- The Docker files were corrected in this revision but have not been run end to end.
 
 ---
 

@@ -22,7 +22,7 @@
 14. [Water Credit System](#14-water-credit-system)
 15. [Audit Log](#15-audit-log)
 16. [How a Request Flows End-to-End](#16-how-a-request-flows-end-to-end)
-17. [Without an OpenAI Key](#17-without-an-openai-key)
+17. [Without an LLM Key](#17-without-an-llm-key)
 18. [File Structure](#18-file-structure)
 
 ---
@@ -34,9 +34,9 @@ NeerSetu (Hindi: *Neer* = Water, *Setu* = Bridge) is an AI-powered system for ma
 - Receives emergency irrigation requests in **plain language**
 - Parses, evaluates, and scores them automatically
 - Negotiates a voluntary **water swap** between farmers
-- Issues tamper-proof **water credits** as compensation
+- Issues **water credits** as compensation
 - Notifies all parties via **Chat, SMS, IVR, and print**
-- Records every action in an **immutable audit log**
+- Records every action in an **append-only audit log** (the API has no update or delete routes for it)
 
 The core innovation is that water is measured in **usable opportunity**, not clock hours. A downstream farmer receiving weaker flow gets proportionally more compensated hours when they yield their slot — this is the η-adjusted compensation formula.
 
@@ -94,8 +94,8 @@ The core innovation is that water is measured in **usable opportunity**, not clo
 | Database | SQLite | (built-in) |
 | AI Orchestration | LangGraph | 0.2.28 |
 | AI Framework | LangChain | 0.3.1 |
-| LLM Client | langchain-openai | 0.2.1 |
-| LLM | OpenAI GPT-4o | via API |
+| LLM Client | langchain-groq | 0.2.1 |
+| LLM | openai/gpt-oss-120b on Groq | via API |
 | Containerisation | Docker + Compose | — |
 
 ---
@@ -224,7 +224,7 @@ Tracks every outbound message per channel.
 
 ### 4.8 AuditLog
 
-Append-only immutable record of every system action.
+Append-only record of every system action (no API route updates or deletes it; the database itself does not enforce this).
 
 | Field | Type | Description |
 |---|---|---|
@@ -361,7 +361,7 @@ Each agent is a pure function: `NeerSetuState → NeerSetuState`. They share a s
 - `farmer_name` — from DB
 
 **Processing:**
-1. If `OPENAI_API_KEY` is set: sends message to GPT-4o with a system prompt requesting JSON output with `extracted_crop`, `extracted_urgency`, `extracted_hours`, `extracted_plot`.
+1. If `GROQ_API_KEY` is set: sends message to the LLM with a system prompt requesting JSON output with `extracted_crop`, `extracted_urgency`, `extracted_hours`, `extracted_plot`.
 2. If no key or LLM fails: runs rule-based keyword extraction.
    - Crop detection: matches keywords (`sugarcane`, `wheat`, `rice`, `paddy`, `cotton`, `maize`, `corn`, `vegetables`, `onion`, `tomato`)
    - Urgency detection: matches keywords (`dying/drying/drought` → critical, `emergency/urgent/today` → high, `soon/need` → medium, `request` → low)
@@ -419,7 +419,7 @@ Each agent is a pure function: `NeerSetuState → NeerSetuState`. They share a s
 **Processing:**
 1. Caps hours_yielded at `min(requested, 3.0)`.
 2. Calls `compute_compensation(hours_yielded, yielding_eta, receiving_eta)`.
-3. If LLM available: generates a 3-4 sentence proposal via GPT-4o.
+3. If LLM available: generates a 3-4 sentence proposal via the LLM.
 4. Fallback: generates structured template proposal.
 
 **Output to state:**
@@ -438,7 +438,7 @@ Each agent is a pure function: `NeerSetuState → NeerSetuState`. They share a s
 - `fwos_score`, `extracted_urgency`, `compensation_hours`, `hours_yielded`, `proposal_text`
 
 **Processing:**
-1. If LLM available: sends proposal to GPT-4o asking it to simulate a realistic farmer response. Returns `{"decision": "accepted"/"rejected", "reason": "..."}`.
+1. If LLM available: sends proposal to the LLM asking it to simulate a realistic farmer response. Returns `{"decision": "accepted"/"rejected", "reason": "..."}`.
 2. Rule-based fallback:
    - If FWOS ≥ 70 OR urgency == critical → **accepted**
    - If FWOS ≥ 50 AND compensation > hours_yielded → **accepted**
@@ -470,7 +470,7 @@ Each agent is a pure function: `NeerSetuState → NeerSetuState`. They share a s
    - Creates a `NegotiationRecord` with full agent_steps JSON.
    - Marks the yielding farmer's nearest scheduled slot as `"swapped"`.
    - Updates the `EmergencyRequest` status to `accepted` and stores the full `decision_trace`.
-   - Writes 2 immutable `AuditLog` entries: `swap_accepted` and `credit_issued`.
+   - Writes 2 `AuditLog` entries: `swap_accepted` and `credit_issued`.
 3. Commits the transaction.
 
 **Output to state:**
@@ -892,7 +892,7 @@ Step-by-step walkthrough of the demo scenario:
 
 ---
 
-## 17. Without an OpenAI Key
+## 17. Without an LLM Key
 
 Every agent has a fully functional deterministic fallback:
 
@@ -901,11 +901,11 @@ Every agent has a fully functional deterministic fallback:
 | Intake | Keyword regex extraction |
 | Fairness | Pure formula (no LLM needed at all) |
 | Negotiation | Template-based proposal text |
-| Consent | Rule-based (FWOS ≥ 70 or urgency=critical → accept) |
+| Consent | Rule-based: accept if FWOS ≥ 70 or urgency is critical, or FWOS ≥ 50 with compensation > hours yielded; otherwise reject |
 | Ledger | DB operations (no LLM involved) |
 | Dispatcher | Template-based notification generation |
 
-To enable LLM mode, add `OPENAI_API_KEY=sk-...` to `backend/.env`.
+To enable LLM mode, add `GROQ_API_KEY=gsk_...` to `backend/.env`.
 
 ---
 
@@ -932,7 +932,7 @@ neersetu/
 │   │
 │   ├── agents/
 │   │   ├── state.py        NeerSetuState TypedDict + AgentStep TypedDict
-│   │   ├── llm.py          ChatOpenAI singleton factory
+│   │   ├── llm.py          ChatGroq client factory
 │   │   ├── intake_agent.py     Agent 1: parse free-text message
 │   │   ├── fairness_agent.py   Agent 2: compute FWOS
 │   │   ├── negotiation_agent.py Agent 3: select yielding farmer + compensation
