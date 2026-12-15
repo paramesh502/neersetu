@@ -1,8 +1,12 @@
 """
 Consent Agent — simulates or processes consent for the swap proposal.
 
-In the demo, consent is auto-accepted when FWOS > 60 (clear priority).
-In production, this would wait for a real SMS/IVR reply from the yielding farmer.
+Consent is SIMULATED: no farmer is contacted. With a Groq key an LLM role-plays
+the yielding farmer; without one, a rule decides:
+  accept if FWOS >= 70 or urgency is critical,
+  accept if FWOS >= 50 and the compensation exceeds the hours yielded,
+  otherwise reject (and suggest alternatives).
+A real deployment would wait for the yielding farmer's SMS/IVR reply.
 """
 import os
 from agents.state import NeerSetuState, AgentStep
@@ -30,7 +34,10 @@ Compensation: {state.get('hours_yielded')} hrs → receives {state.get('compensa
         response = llm.invoke([system, human])
         raw = re.sub(r"^```(?:json)?|```$", "", response.content.strip(), flags=re.MULTILINE).strip()
         data = json.loads(raw)
-        return data.get("decision", "accepted"), data.get("reason", "")
+        decision = data.get("decision")
+        if decision not in ("accepted", "rejected"):
+            return "", ""          # unparseable -> rule-based fallback
+        return decision, data.get("reason", "")
     except Exception:
         return "", ""
 
@@ -68,8 +75,11 @@ def run_consent_agent(state: NeerSetuState) -> NeerSetuState:
             decision = "accepted"
             reason = f"Compensation ({compensation:.2f} hrs) exceeds hours yielded ({hours_yielded:.1f} hrs). Fair deal."
         else:
-            decision = "accepted"
-            reason = "Urgency and fairness criteria met. Proceeding with swap."
+            decision = "rejected"
+            reason = (
+                f"FWOS {fwos:.0f} is below 70, urgency is not critical, and compensation "
+                f"({compensation:.2f} hrs) does not justify yielding {hours_yielded:.1f} hrs."
+            )
 
     state["consent_decision"] = decision
     state["consent_reason"] = reason

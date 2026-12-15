@@ -3,7 +3,8 @@ import os
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./neersetu.db")
 
-engine = create_engine(DATABASE_URL, echo=False, connect_args={"check_same_thread": False})
+_connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+engine = create_engine(DATABASE_URL, echo=False, connect_args=_connect_args)
 
 
 def get_session():
