@@ -3,7 +3,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from sqlmodel import Session, select
 from typing import List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import datetime
 
 from models.models import EmergencyRequest, RequestStatus, Farmer
@@ -15,8 +15,9 @@ router = APIRouter(prefix="/emergency", tags=["Emergency Requests"])
 # ─── Schemas ──────────────────────────────────────────────────────────────────
 
 class EmergencyRequestCreate(BaseModel):
-    farmer_id: str        # e.g. "F006"
-    raw_message: str
+    farmer_id: str = Field(..., min_length=1, max_length=16)   # e.g. "F006"
+    # Bounded: the message is sent to the LLM up to three times per request.
+    raw_message: str = Field(..., min_length=1, max_length=1000)
 
 
 class EmergencyRequestRead(BaseModel):
@@ -219,9 +220,12 @@ def process_emergency(data: EmergencyRequestCreate, session: Session = Depends(g
     req.decision_trace = json.dumps(result.get("agent_steps", []))
     req.updated_at = datetime.utcnow()
 
-    consent = result.get("consent_decision", "accepted")
-    req.status = RequestStatus.ACCEPTED if consent == "accepted" else RequestStatus.REJECTED
-    req.resolution_summary = result.get("consent_reason", "")
+    # Only a swap that was consented to *and* written to the ledger counts as
+    # accepted. Previously a missing consent decision (no yielding farmer found)
+    # defaulted to "accepted".
+    swapped = result.get("consent_decision") == "accepted" and result.get("ledger_updated")
+    req.status = RequestStatus.ACCEPTED if swapped else RequestStatus.REJECTED
+    req.resolution_summary = result.get("error") or result.get("consent_reason", "")
 
     session.add(req)
     session.commit()

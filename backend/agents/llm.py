@@ -1,4 +1,4 @@
-"""LLM client for NeerSetu agents — uses Groq (free) with llama-3.3-70b-versatile."""
+"""LLM client for NeerSetu agents: Groq-hosted openai/gpt-oss-120b (set GROQ_API_KEY)."""
 import os
 from langchain_groq import ChatGroq
 from dotenv import load_dotenv
